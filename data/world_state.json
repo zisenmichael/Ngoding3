@@ -1,0 +1,10 @@
+{
+  "loot": [
+    {"id": "med1", "name": "Kotak P3K", "type": "Medkit", "x": 4, "z": -5},
+    {"id": "wat1", "name": "Botol Air", "type": "WaterBottle", "x": -6, "z": -4},
+    {"id": "bag1", "name": "Tas Ransel", "type": "Backpack", "x": 2, "z": 6},
+    {"id": "med2", "name": "Kotak P3K", "type": "Medkit", "x": -10, "z": 8},
+    {"id": "food1", "name": "Makanan", "type": "Food", "x": 8, "z": 3},
+    {"id": "food2", "name": "Makanan", "type": "Food", "x": -3, "z": 12}
+  ]
+}
