@@ -39,7 +39,6 @@ torch.target.position.set(0, 0, -1);
 camera.add(torch, torch.target);
 scene.add(hemi, sun);
 
-// Tekstur prosedural, tanpa file gambar
 function texture(base, repeat, bricks) {
   const c = document.createElement('canvas'); c.width = c.height = 512;
   const g = c.getContext('2d');
@@ -61,7 +60,6 @@ function mesh(geo, m, x = 0, y = 0, z = 0, parent = scene) {
   o.castShadow = o.receiveShadow = true; parent.add(o); return o;
 }
 const soil = texture('#4a4a35', 30), brick = texture('#8a7568', 2, true);
-// Tanah basah: genangan = area dengan roughness rendah yang memantulkan cahaya
 const env = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment()).texture;
 function canvasTex(size, draw) {
   const c = document.createElement('canvas'); c.width = c.height = size;
@@ -205,11 +203,12 @@ function humanoid(skin, shirt, zombie) {
   g.scale.setScalar(0.92 + Math.random() * 0.18);
   scene.add(g); return g;
 }
+
 const WEAPONS = [
-  { id: 'pistol', name: 'Pistol', mag: 12, rate: 0.25, reload: 1, pellets: 1, spread: 0, len: 0.7 },
-  { id: 'shotgun', name: 'Shotgun', mag: 6, rate: 0.8, reload: 1.8, pellets: 7, spread: 0.07, len: 1.3 },
-  { id: 'rifle', name: 'Senapan serbu', mag: 30, rate: 0.11, reload: 1.6, pellets: 1, spread: 0.02, len: 1.25, auto: true },
-  { id: 'sniper', name: 'Sniper', mag: 5, rate: 1.2, reload: 2.2, pellets: 1, spread: 0, len: 1.8 }
+  { id: 'pistol', name: 'Pistol', mag: 12, rate: 0.25, reload: 1, pellets: 1, spread: 0, len: 0.7, dmg: 25 },
+  { id: 'shotgun', name: 'Shotgun', mag: 6, rate: 0.8, reload: 1.8, pellets: 7, spread: 0.07, len: 1.3, dmg: 18 },
+  { id: 'rifle', name: 'Senapan serbu', mag: 30, rate: 0.11, reload: 1.6, pellets: 1, spread: 0.02, len: 1.25, auto: true, dmg: 28 },
+  { id: 'sniper', name: 'Sniper', mag: 5, rate: 1.2, reload: 2.2, pellets: 1, spread: 0, len: 1.8, dmg: 120 }
 ];
 const BUILDS = [['barricade', 'Barikade', 3, 0.6, 1.1, 3], ['wall', 'Tembok', 4, 0.8, 2.6, 6], ['turret', 'Menara tembak', 1, 1, 1.4, 12]];
 let weapon = 0, ammos = [], building_ = false, kind = 0, rot = 0, firing = false;
@@ -222,6 +221,7 @@ const scope = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 10), metal, 0,
 const others = new Map(), bots = new Map(), zombies = new Map(), loot = new Map();
 const COLORS = { Medkit: 0xef4444, WaterBottle: 0x22c5e8, Food: 0x84cc16, Backpack: 0xf59e0b };
 const NAMES = { Medkit: 'Kotak P3K', WaterBottle: 'Botol air', Food: 'Makanan', Backpack: 'Tas ransel' };
+
 function sync(map, list, make, set) {
   const ids = new Set(list.map(e => e.id));
   for (const [id, o] of map) if (!ids.has(id)) { if (map === zombies) burst(o.position.clone().setY(1), 0x8b1010); scene.remove(o); map.delete(id); }
@@ -232,17 +232,176 @@ function sync(map, list, make, set) {
 }
 
 const player = { pos: new V(0, 1.7, 0), yaw: 0, pitch: 0 };
-let session, me, events = [], need, ammo, reload = 0, cool = 0, kick = 0, step = 0, time = 8, starve = 0;
+let session, me, events = [], need, reload = 0, cool = 0, kick = 0, step = 0, time = 8, starve = 0;
 const keys = {};
-async function api(a, body) {
-  const r = await fetch(`api/state.php?a=${a}`, { method: 'POST', body: JSON.stringify(body), keepalive: a === 'leave' });
-  const j = await r.json();
-  if (j.error) throw Object.assign(new Error(j.error), { game: true });
-  return j;
+
+// ==========================================
+// SERVER P2P (PEERJS) PENGGANTI PHP
+// ==========================================
+let peer = null, hostConn = null, guestConns = new Map();
+let isHost = false, gameState = null, nextWaveAt = 0, idCounter = 1;
+const uid = (p) => `${p}${idCounter++}`;
+const PEER_PREFIX = 'malam-terakhir-room-';
+
+function makeRoomCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let s = ''; for (let i = 0; i < 5; i++) s += chars[Math.random() * chars.length | 0];
+  return s;
 }
+
+function makeWalls() {
+  const w = [];
+  for (let i = 0; i < 14; i++) {
+    const a = i / 14 * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+    const dist = 22 + Math.random() * 24;
+    w.push([Math.cos(a) * dist, Math.sin(a) * dist, 5 + Math.random() * 4, 5 + Math.random() * 4, 3 + Math.random() * 4]);
+  }
+  return w;
+}
+
+function spawnLoot(n = 6) {
+  const types = ['Medkit', 'WaterBottle', 'Food', 'Backpack'];
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, d = 8 + Math.random() * 26;
+    gameState.loot.push({ id: uid('l'), type: pick(types), x: Math.cos(a) * d, z: Math.sin(a) * d });
+  }
+}
+
+function spawnWave() {
+  gameState.wave++;
+  const count = 4 + gameState.wave * 2;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2, d = 32 + Math.random() * 14;
+    gameState.zombies.push({
+      id: uid('z'), x: Math.cos(a) * d, z: Math.sin(a) * d,
+      hp: 50 + gameState.wave * 15, spd: 2.2 + Math.min(2.2, gameState.wave * 0.15), hitAt: 0
+    });
+  }
+  spawnLoot(4);
+}
+
+function makePlayer(name) {
+  return { name: (name || 'Pemain').slice(0, 14), x: 0, z: 0, yaw: 0, hp: 100, score: 0, wood: 20, max: 6, inv: ['Medkit', 'WaterBottle', 'Food'], shot: 0 };
+}
+
+function initHostState(room, hostName) {
+  gameState = {
+    room, time: 8, wave: 0, walls: makeWalls(),
+    players: { host: makePlayer(hostName) },
+    zombies: [],
+    bots: [
+      { id: 'b1', x: 3, z: 3, yaw: 0, shot: 0, cd: 0 },
+      { id: 'b2', x: -3, z: 3, yaw: 0, shot: 0, cd: 0 }
+    ],
+    builds: [], loot: []
+  };
+  spawnLoot(8);
+  nextWaveAt = performance.now() + 2000;
+}
+
+function processEvents(pid, evts) {
+  const p = gameState.players[pid];
+  if (!p || !evts?.length) return [];
+  const used = [];
+  for (const ev of evts) {
+    if (ev.t === 'pick') {
+      const idx = gameState.loot.findIndex(l => l.id === ev.id);
+      if (idx >= 0) {
+        const l = gameState.loot[idx];
+        if (l.type === 'Backpack') { p.max += 4; gameState.loot.splice(idx, 1); }
+        else if (p.inv.length < p.max) { p.inv.push(l.type); gameState.loot.splice(idx, 1); }
+      }
+    } else if (ev.t === 'use') {
+      const i = p.inv.indexOf(ev.id);
+      if (i >= 0) {
+        p.inv.splice(i, 1);
+        if (ev.id === 'Medkit') p.hp = Math.min(100, p.hp + 50);
+        used.push(ev.id);
+      }
+    } else if (ev.t === 'starve') {
+      p.hp = Math.max(0, p.hp - 3);
+    } else if (ev.t === 'shot') {
+      p.shot++;
+      const w = WEAPONS.find(x => x.id === ev.w) || WEAPONS[0];
+      for (const zid of ev.hits || []) {
+        const z = gameState.zombies.find(x => x.id === zid);
+        if (z) {
+          z.hp -= w.dmg;
+          if (z.hp <= 0) { p.score += 10; p.wood += 2; }
+        }
+      }
+      gameState.zombies = gameState.zombies.filter(z => z.hp > 0);
+    } else if (ev.t === 'build') {
+      const b = BUILDS.find(x => x[0] === ev.k);
+      if (b && p.wood >= b[5]) {
+        p.wood -= b[5];
+        const w = ev.r ? b[3] : b[2], d = ev.r ? b[2] : b[3];
+        gameState.builds.push({ id: uid('bd'), k: ev.k, x: ev.x, z: ev.z, box: [ev.x, ev.z, w, d], a: 0, shot: 0, cd: 0 });
+      }
+    }
+  }
+  return used;
+}
+
+function tickHost(dtSec, nowMs) {
+  if (!gameState) return;
+  gameState.time = (gameState.time + dtSec * 0.12) % 24;
+  if (!gameState.zombies.length) {
+    if (!nextWaveAt) nextWaveAt = nowMs + 4000;
+    else if (nowMs >= nextWaveAt) { nextWaveAt = 0; spawnWave(); }
+  }
+  const alivePlayers = Object.values(gameState.players).filter(p => p.hp > 0);
+  // Zombie AI
+  for (const z of gameState.zombies) {
+    let target = null, best = Infinity;
+    for (const p of alivePlayers) {
+      const d = Math.hypot(p.x - z.x, p.z - z.z);
+      if (d < best) { best = d; target = p; }
+    }
+    if (!target) continue;
+    const dx = target.x - z.x, dz = target.z - z.z, d = Math.hypot(dx, dz) || 1;
+    if (d > 1.2) { z.x += (dx / d) * z.spd * dtSec; z.z += (dz / d) * z.spd * dtSec; }
+    else if (nowMs - z.hitAt > 1100) { z.hitAt = nowMs; target.hp = Math.max(0, target.hp - 10); }
+  }
+  // Bot AI
+  for (const b of gameState.bots) {
+    let target = null, best = 24;
+    for (const z of gameState.zombies) {
+      const d = Math.hypot(z.x - b.x, z.z - b.z);
+      if (d < best) { best = d; target = z; }
+    }
+    if (target) {
+      b.yaw = Math.atan2(target.x - b.x, target.z - b.z) + Math.PI;
+      b.cd -= dtSec;
+      if (b.cd <= 0) {
+        b.cd = 0.85; b.shot++; target.hp -= 20;
+        if (target.hp <= 0) gameState.zombies = gameState.zombies.filter(x => x.id !== target.id);
+      }
+    }
+  }
+  // Turret AI
+  for (const bd of gameState.builds) {
+    if (bd.k !== 'turret') continue;
+    let target = null, best = 20;
+    for (const z of gameState.zombies) {
+      const d = Math.hypot(z.x - bd.x, z.z - bd.z);
+      if (d < best) { best = d; target = z; }
+    }
+    if (target) {
+      bd.a = Math.atan2(target.x - bd.x, target.z - bd.z);
+      bd.cd -= dtSec;
+      if (bd.cd <= 0) {
+        bd.cd = 0.45; bd.shot++; target.hp -= 22;
+        if (target.hp <= 0) gameState.zombies = gameState.zombies.filter(x => x.id !== target.id);
+      }
+    }
+  }
+}
+
 function apply(s) {
   const prev = me;
-  me = s.players[session.pid]; time = s.time;
+  me = s.players[session.pid]; if (!me) return;
+  time = s.time;
   if (prev && me.hp < prev.hp) { $('hurt').style.opacity = 1; setTimeout(() => $('hurt').style.opacity = 0, 200); }
   s.used?.forEach(t => { if (t === 'WaterBottle') need.thirst = Math.min(100, need.thirst + 40); if (t === 'Food') need.hunger = Math.min(100, need.hunger + 40); beep(600, 0.2, 'sine'); });
   sync(zombies, s.zombies, () => humanoid(pick([0x7d9c6a, 0x8a8f7a, 0x6b8c80]), pick([0x3d332d, 0x4b2f33, 0x2f3a3d]), true), (o, e) => o.userData.to = e);
@@ -287,28 +446,93 @@ function apply(s) {
     .map(p => `${p.name}  ${p.score}${p.hp > 0 ? '' : ' (tumbang)'}`).join('\n');
   if (me.hp <= 0) end(`Kamu tumbang di gelombang ${s.wave} dengan skor ${me.score}. Masuk lagi dengan kode ${session.room}.`);
 }
-async function loop(s) {
+
+function startSession(room, pid, initialState) {
+  walls = initialState.walls;
+  if (!built) build();
+  session = { room, pid };
+  $('code').value = room;
+  player.pos.set(0, 1.7, 0); me = null; events = []; ammos = WEAPONS.map(w => w.mag); weapon = 0; reload = 0; building_ = firing = false;
+  need = { hunger: 100, thirst: 100, stamina: 100 };
+  apply(initialState);
+  $('hud').hidden = false; menu(true); lock();
+  loop(session);
+}
+
+let lastTick = performance.now();
+function loop(s) {
   if (session !== s) return;
+  const now = performance.now(), dt = Math.min((now - lastTick) / 1000, 0.25); lastTick = now;
   const sent = events.splice(0, 12);
-  try {
-    const state = await api('sync', { ...s, x: player.pos.x, z: player.pos.z, yaw: player.yaw, events: sent });
-    if (session === s) apply(state);
-  } catch (e) { if (e.game) return end(e.message); $('top').textContent = 'Koneksi terputus, mencoba lagi…'; }
-  setTimeout(() => loop(s), 120);
+
+  if (isHost && gameState) {
+    const hp = gameState.players.host;
+    if (hp) { hp.x = player.pos.x; hp.z = player.pos.z; hp.yaw = player.yaw; }
+    const used = processEvents('host', sent);
+    tickHost(dt, now);
+    apply({ ...gameState, used });
+    for (const [cid, conn] of guestConns) {
+      if (conn.open) conn.send({ t: 'state', state: { ...gameState, used: conn._used || [] } });
+      conn._used = [];
+    }
+  } else if (hostConn && hostConn.open) {
+    hostConn.send({ t: 'sync', pid: session.pid, x: player.pos.x, z: player.pos.z, yaw: player.yaw, events: sent });
+  }
+  setTimeout(() => loop(s), 100);
 }
-async function enter(a) {
+
+function enter(a) {
   audio ||= new AudioContext();
-  try {
-    const s = await api(a, { name: $('name').value, room: $('code').value.trim() });
-    end(''); walls = s.walls;
-    if (!built) build();
-    session = { room: s.room, pid: s.pid, token: s.token };
-    $('code').value = s.room;
-    player.pos.set(0, 1.7, 0); me = null; events = []; ammos = WEAPONS.map(w => w.mag); weapon = 0; reload = 0; building_ = firing = false;
-    need = { hunger: 100, thirst: 100, stamina: 100 };
-    apply(s); $('hud').hidden = false; menu(true); lock(); loop(session);
-  } catch (e) { $('msg').textContent = e.game ? e.message : 'Server PHP tidak merespons. Jalankan php -S localhost:8000.'; }
+  const name = $('name').value.trim() || 'Pemain';
+  if (peer) { peer.destroy(); peer = null; }
+  guestConns.clear(); hostConn = null;
+
+  if (a === 'create') {
+    const room = makeRoomCode();
+    isHost = true;
+    $('msg').textContent = 'Membuat room...';
+    peer = new Peer(PEER_PREFIX + room);
+    peer.on('open', () => {
+      initHostState(room, name);
+      startSession(room, 'host', gameState);
+    });
+    peer.on('connection', conn => {
+      const pid = uid('p');
+      conn.on('data', msg => {
+        if (msg.t === 'join') {
+          gameState.players[pid] = makePlayer(msg.name);
+          guestConns.set(pid, conn);
+          conn.send({ t: 'init', room, pid, state: gameState });
+        } else if (msg.t === 'sync' && gameState.players[msg.pid]) {
+          const p = gameState.players[msg.pid];
+          p.x = msg.x; p.z = msg.z; p.yaw = msg.yaw;
+          conn._used = [...(conn._used || []), ...processEvents(msg.pid, msg.events)];
+        } else if (msg.t === 'leave') {
+          delete gameState.players[msg.pid]; guestConns.delete(msg.pid);
+        }
+      });
+      conn.on('close', () => { delete gameState.players[pid]; guestConns.delete(pid); });
+    });
+    peer.on('error', e => $('msg').textContent = 'Gagal membuat room: ' + e.type);
+  } else {
+    const room = $('code').value.trim().toUpperCase();
+    if (!room) { $('msg').textContent = 'Masukkan kode room terlebih dahulu.'; return; }
+    isHost = false;
+    $('msg').textContent = `Menghubungkan ke room ${room}...`;
+    peer = new Peer();
+    peer.on('open', () => {
+      hostConn = peer.connect(PEER_PREFIX + room);
+      hostConn.on('open', () => hostConn.send({ t: 'join', name }));
+      hostConn.on('data', msg => {
+        if (msg.t === 'init') startSession(msg.room, msg.pid, msg.state);
+        else if (msg.t === 'state' && session) apply(msg.state);
+      });
+      hostConn.on('close', () => { if (session) end('Host keluar dari room.'); });
+    });
+    peer.on('error', () => $('msg').textContent = `Room ${room} tidak ditemukan atau host offline.`);
+  }
 }
+
 function menu(inGame) {
   $('resume').hidden = $('leave').hidden = !inGame;
   for (const id of ['name', 'create']) $(id).hidden = inGame;
@@ -316,6 +540,8 @@ function menu(inGame) {
 }
 function end(message) {
   session = null; document.exitPointerLock();
+  if (peer) { peer.destroy(); peer = null; }
+  guestConns.clear(); hostConn = null; gameState = null; isHost = false;
   $('menu').hidden = false; $('hud').hidden = true; menu(false);
   if (message) $('msg').textContent = message;
 }
@@ -323,8 +549,11 @@ const lock = () => renderer.domElement.requestPointerLock()?.catch?.(() => {});
 $('create').onclick = () => enter('create');
 $('join').onclick = () => enter('join');
 $('resume').onclick = lock;
-$('leave').onclick = () => { api('leave', session).catch(() => {}); end('Kamu keluar dari room.'); };
-addEventListener('pagehide', () => session && navigator.sendBeacon('api/state.php?a=leave', JSON.stringify(session)));
+$('leave').onclick = () => {
+  if (!isHost && hostConn?.open) hostConn.send({ t: 'leave', pid: session.pid });
+  end('Kamu keluar dari room.');
+};
+
 const locked = () => document.pointerLockElement === renderer.domElement;
 document.addEventListener('pointerlockchange', () => {
   for (const k in keys) keys[k] = false;
@@ -379,7 +608,7 @@ addEventListener('mouseup', () => firing = false);
 let last = performance.now();
 renderer.setAnimationLoop(now => {
   const dt = Math.min((now - last) / 1000, 0.05); last = now;
-  if (session) {
+  if (session && me) {
     const crouch = keys.KeyC, f = !!keys.KeyW - !!keys.KeyS, r = !!keys.KeyD - !!keys.KeyA;
     const sprint = keys.ShiftLeft && !crouch && (f || r) && need.stamina > 2;
     const move = new V(r, 0, -f).normalize().applyAxisAngle(new V(0, 1, 0), player.yaw);
@@ -426,7 +655,8 @@ renderer.setAnimationLoop(now => {
   flash.visible = kick > 0.6; flashLight.intensity = flash.visible ? 8 : 0;
 
   for (const o of [...zombies.values(), ...others.values(), ...bots.values()]) {
-    const t = o.userData.to, dx = t.x - o.position.x, dz = t.z - o.position.z, k = Math.min(1, dt * 10);
+    const t = o.userData.to; if (!t) continue;
+    const dx = t.x - o.position.x, dz = t.z - o.position.z, k = Math.min(1, dt * 10);
     o.position.x += dx * k; o.position.z += dz * k;
     const isZombie = t.yaw === undefined;
     o.rotation.y = isZombie ? Math.atan2(player.pos.x - o.position.x, player.pos.z - o.position.z) : t.yaw + Math.PI;
